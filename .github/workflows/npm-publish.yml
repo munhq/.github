@@ -160,10 +160,13 @@ jobs:
           done
           echo "::error::$ASSET of $GITHUB_REF_NAME did not appear in 20 minutes"; exit 1
 
+      # npm pack, not npm publish --dry-run: npm 11 asks the registry on a
+      # publish dry run and refuses a version that is already there, so the dry
+      # run of a released version failed although nothing was wrong.
       - name: Pack (dry run)
         if: inputs.dry-run
         working-directory: ${{ inputs.package-dir }}
-        run: npm publish --dry-run --access public
+        run: npm pack --dry-run
 
       # Provenance needs a public repository: npm cannot verify an attestation
       # whose source nobody can read, and asking for it from a private one fails
