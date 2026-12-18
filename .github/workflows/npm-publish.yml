@@ -131,16 +131,31 @@ jobs:
           fi
 
       - name: Install
-        if: inputs.install-command != '' && steps.already.outputs.done != 'true'
+        if: inputs.install-command != '' && (inputs.dry-run || steps.already.outputs.done != 'true')
         env:
           CMD: ${{ inputs.install-command }}
         run: bash -euo pipefail -c "$CMD"
 
       - name: Build
-        if: inputs.build-command != '' && steps.already.outputs.done != 'true'
+        if: inputs.build-command != '' && (inputs.dry-run || steps.already.outputs.done != 'true')
         env:
           CMD: ${{ inputs.build-command }}
         run: bash -euo pipefail -c "$CMD"
+
+      # A package whose bin names a file the build did not make installs a
+      # command that is missing. npm publishes it anyway, so it is checked here.
+      - name: Every bin file exists
+        if: inputs.dry-run || steps.already.outputs.done != 'true'
+        working-directory: ${{ inputs.package-dir }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = require("./package.json");
+            const bins = typeof p.bin === "string" ? [p.bin] : Object.values(p.bin || {});
+            const missing = bins.filter((b) => !fs.existsSync(b));
+            if (missing.length) { console.error(`::error::bin names files that do not exist: ${missing.join(", ")}`); process.exit(1); }
+            console.log(`bin ok: ${bins.join(", ") || "none"}`);
+          '
 
       # A wrapper that downloads the release of its own version must not reach
       # npm before the release has its assets: everyone who installs in that
