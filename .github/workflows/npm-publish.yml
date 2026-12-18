@@ -1,0 +1,202 @@
+# Publish one npm package with npm trusted publishing (OIDC). No npm token exists
+# on this path: there is none to leak, to rotate, or to expire.
+#
+# A repository calls this from its own .github/workflows/release-npm.yml. npm
+# checks the CALLING workflow's file name (docs.npmjs.com/trusted-publishers,
+# "Troubleshooting"), so every package of munhq names the same values on
+# npmjs.com: owner munhq, the repository, workflow release-npm.yml, environment
+# npm. README.md of this repository has the caller and the npmjs.com values.
+#
+# Callers pin this file by commit SHA, never by a branch. Anything this file
+# runs can publish every package that trusts its caller, so a change here
+# reaches a package only when that repository moves its pin.
+#
+# Why no token path: npm expires every bypass-2FA token that can publish
+# directly on 2027-02-28 (github.blog changelog 2026-12-14), and a granular
+# token lives 90 days at most. A token fallback would only hide a missing
+# trusted publisher until the day it breaks.
+name: npm-publish
+
+on:
+  workflow_call:
+    inputs:
+      package-dir:
+        description: Folder of the package.json to publish, relative to the repository root.
+        type: string
+        default: "."
+      install-command:
+        description: Run at the repository root before build-command, for example "npm ci". Empty skips it.
+        type: string
+        default: ""
+      build-command:
+        description: Run at the repository root before the publish, for example "npm run build". Empty skips it.
+        type: string
+        default: ""
+      wait-for-asset:
+        description: Name of a release asset of this tag to wait for before publishing, for example SHA256SUMS, for a wrapper that downloads the release. Empty does not wait.
+        type: string
+        default: ""
+      node-version:
+        description: Node 24 bundles an npm that supports OIDC, so npm is never upgraded in place.
+        type: string
+        default: "24"
+      environment:
+        description: GitHub environment of the publish job. The trusted publisher on npmjs.com names the same environment, so only this job can publish.
+        type: string
+        default: npm
+      dry-run:
+        description: Pack and check, but do not publish.
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write # the OIDC proof npm verifies; without it the publish fails as if credentials were wrong
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ inputs.node-version }}
+          registry-url: https://registry.npmjs.org # writes the .npmrc that the OIDC exchange reads
+          package-manager-cache: false # no cache in a release build
+
+      # Fail here with the reason rather than at the publish with an
+      # authentication error that looks like a credentials problem.
+      - name: npm supports trusted publishing
+        run: |
+          V=$(npm --version); echo "npm $V, node $(node --version)"
+          node -e 'const [a,b,c]=process.argv[1].split(".").map(Number);
+            if (a>11 || (a===11 && (b>5 || (b===5 && c>=1)))) process.exit(0);
+            console.error(`::error::npm ${process.argv[1]} is too old for trusted publishing (need 11.5.1 or later)`);
+            process.exit(1);' "$V"
+
+      # The tag decides the version a person meant to ship, and npm never takes
+      # a version number twice, so a mismatch is stopped before anything is sent.
+      # npm also refuses a trusted publish unless repository.url names this
+      # repository exactly, which is checked here with the reason.
+      - name: The package matches the tag and the repository
+        id: pkg
+        env:
+          PACKAGE_DIR: ${{ inputs.package-dir }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = JSON.parse(fs.readFileSync(process.env.PACKAGE_DIR + "/package.json", "utf8"));
+            const fail = (m) => { console.error("::error::" + m); process.exit(1); };
+            if (p.private) fail(`${p.name} is "private": true in ${process.env.PACKAGE_DIR}/package.json`);
+            if (!p.name || !p.version) fail("package.json has no name or no version");
+            const tag = process.env.GITHUB_REF_NAME.replace(/^v/, "");
+            if (process.env.REF_TYPE === "tag" && tag !== p.version)
+              fail(`tag ${process.env.GITHUB_REF_NAME} does not match ${p.name} ${p.version}`);
+            const raw = typeof p.repository === "string" ? p.repository : (p.repository && p.repository.url) || "";
+            const norm = raw.replace(/^git\+/, "").replace(/^github:/, "https://github.com/")
+              .replace(/^git@github\.com:/, "https://github.com/").replace(/\.git$/, "").replace(/\/$/, "").toLowerCase();
+            const want = ("https://github.com/" + process.env.GITHUB_REPOSITORY).toLowerCase();
+            if (norm !== want) fail(`repository.url is "${raw}", npm needs it to name ${want}`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `name=${p.name}\nversion=${p.version}\n`);
+            console.log(`${p.name}@${p.version} from ${want}`);
+          '
+
+      # Publishing is not idempotent and a tag can be pushed twice. A version
+      # already on npm means the work is done, not that it failed.
+      - name: Skip when npm has this version
+        id: already
+        env:
+          NAME: ${{ steps.pkg.outputs.name }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+        run: |
+          if npm view "$NAME@$VERSION" version >/dev/null 2>&1; then
+            echo "::notice::$NAME@$VERSION is already on npm"
+            echo "done=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "done=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install
+        if: inputs.install-command != '' && steps.already.outputs.done != 'true'
+        env:
+          CMD: ${{ inputs.install-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      - name: Build
+        if: inputs.build-command != '' && steps.already.outputs.done != 'true'
+        env:
+          CMD: ${{ inputs.build-command }}
+        run: bash -euo pipefail -c "$CMD"
+
+      # A wrapper that downloads the release of its own version must not reach
+      # npm before the release has its assets: everyone who installs in that
+      # window gets a 404. The checksum file is uploaded last, so its presence
+      # means the set is complete.
+      - name: Wait for the release asset
+        if: inputs.wait-for-asset != '' && steps.already.outputs.done != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ inputs.wait-for-asset }}
+        run: |
+          for i in $(seq 1 60); do
+            if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qxF "$ASSET"; then
+              echo "$ASSET is up"; exit 0
+            fi
+            echo "waiting for $ASSET of $GITHUB_REF_NAME ($i/60)"; sleep 20
+          done
+          echo "::error::$ASSET of $GITHUB_REF_NAME did not appear in 20 minutes"; exit 1
+
+      - name: Pack (dry run)
+        if: inputs.dry-run
+        working-directory: ${{ inputs.package-dir }}
+        run: npm publish --dry-run --access public
+
+      # Provenance needs a public repository: npm cannot verify an attestation
+      # whose source nobody can read, and asking for it from a private one fails
+      # the publish. Decided from the repository itself, not from a flag.
+      - name: Publish
+        if: "!inputs.dry-run && steps.already.outputs.done != 'true'"
+        working-directory: ${{ inputs.package-dir }}
+        env:
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          unset NODE_AUTH_TOKEN
+          if [ "$PRIVATE" = "false" ]; then
+            npm publish --access public --provenance
+          else
+            echo "::warning::private repository: publishing without provenance"
+            NPM_CONFIG_PROVENANCE=false npm publish --access public
+          fi
+
+      # Prove the publish went through the trusted publisher and, for a public
+      # repository, carries a signed provenance attestation. The registry needs
+      # a moment to show a new version, so this polls.
+      - name: The registry shows a trusted publish
+        if: "!inputs.dry-run && steps.already.outputs.done != 'true'"
+        env:
+          NAME: ${{ steps.pkg.outputs.name }}
+          VERSION: ${{ steps.pkg.outputs.version }}
+          PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          for i in $(seq 1 24); do
+            if J=$(npm view "$NAME@$VERSION" _npmUser dist.attestations --json 2>/dev/null) && [ -n "$J" ]; then
+              echo "$J"
+              node -e '
+                const j = JSON.parse(process.argv[1]);
+                const user = j && j._npmUser; // a lone field comes back as a plain string, which fails here
+                if (!user || !user.trustedPublisher) { console.error("::error::published, but not by a trusted publisher"); process.exit(1); }
+                if (process.env.PRIVATE === "false" && !j["dist.attestations"]) { console.error("::error::published without a provenance attestation"); process.exit(1); }
+                console.log(`trusted publisher ${user.trustedPublisher.id}, provenance ${process.env.PRIVATE === "false" ? "yes" : "no (private repository)"}`);
+              ' "$J"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::$NAME@$VERSION did not appear on the registry in 2 minutes"; exit 1

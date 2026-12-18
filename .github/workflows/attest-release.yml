@@ -1,0 +1,61 @@
+# Sign the binaries of a GitHub release with a build provenance attestation
+# (Sigstore, through actions/attest-build-provenance).
+#
+# SHA256SUMS in the same release only proves a download was not damaged: anyone
+# who can replace a binary can replace the checksum file next to it. An
+# attestation names the repository, the commit and the workflow run that made
+# the file, signed with the short-lived identity GitHub gives that run, so
+#   gh attestation verify <file> --repo munhq/<repo>
+# proves where a binary came from. A wrapper can run the same check before it
+# executes what it downloaded.
+#
+# A repository calls this from its release workflow as a job that needs the job
+# that uploads the assets. Callers pin this file by commit SHA.
+name: attest-release
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The release to sign. Empty means the tag that started the run.
+        type: string
+        default: ""
+      pattern:
+        description: Glob of the release assets to sign.
+        type: string
+        default: "*"
+
+permissions: {}
+
+jobs:
+  attest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # read the release assets
+      id-token: write # the Sigstore signing identity of this run
+      attestations: write # store the attestation on the repository
+    steps:
+      - name: Download the release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          PATTERN: ${{ inputs.pattern }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist --pattern "$PATTERN"
+          rm -f dist/*.intoto.jsonl
+          [ -n "$(ls -A dist)" ] || { echo "::error::release $TAG has no asset matching $PATTERN"; exit 1; }
+          ls -l dist
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Each asset verifies
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in dist/*; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" >/dev/null
+            echo "verified $(basename "$f")"
+          done
