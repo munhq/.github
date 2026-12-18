@@ -201,8 +201,10 @@ jobs:
           fi
 
       # Prove the publish went through the trusted publisher and, for a public
-      # repository, carries a signed provenance attestation. The registry needs
-      # a moment to show a new version, so this polls.
+      # repository, carries a signed provenance attestation. Right after a
+      # publish the registry shows the fields one by one (the attestation came
+      # before _npmUser on sealkeep 0.5.5), so this retries until both are there
+      # and fails only when they never appear.
       - name: The registry shows a trusted publish
         if: "!inputs.dry-run && steps.already.outputs.done != 'true'"
         env:
@@ -210,18 +212,21 @@ jobs:
           VERSION: ${{ steps.pkg.outputs.version }}
           PRIVATE: ${{ github.event.repository.private }}
         run: |
+          J=""
           for i in $(seq 1 24); do
-            if J=$(npm view "$NAME@$VERSION" _npmUser dist.attestations --json 2>/dev/null) && [ -n "$J" ]; then
-              echo "$J"
-              node -e '
+            J=$(npm view "$NAME@$VERSION" _npmUser dist.attestations --json 2>/dev/null || true)
+            if [ -n "$J" ] && node -e '
                 const j = JSON.parse(process.argv[1]);
-                const user = j && j._npmUser; // a lone field comes back as a plain string, which fails here
-                if (!user || !user.trustedPublisher) { console.error("::error::published, but not by a trusted publisher"); process.exit(1); }
-                if (process.env.PRIVATE === "false" && !j["dist.attestations"]) { console.error("::error::published without a provenance attestation"); process.exit(1); }
-                console.log(`trusted publisher ${user.trustedPublisher.id}, provenance ${process.env.PRIVATE === "false" ? "yes" : "no (private repository)"}`);
-              ' "$J"
+                const user = j && j._npmUser;
+                const prov = process.env.PRIVATE !== "false" || Boolean(j && j["dist.attestations"]);
+                process.exit(user && user.trustedPublisher && prov ? 0 : 1);
+              ' "$J"; then
+              echo "$J"
+              echo "trusted publisher: yes, provenance: $([ "$PRIVATE" = "false" ] && echo yes || echo 'no (private repository)')"
               exit 0
             fi
             sleep 5
           done
-          echo "::error::$NAME@$VERSION did not appear on the registry in 2 minutes"; exit 1
+          echo "registry shows: ${J:-nothing}"
+          echo "::error::$NAME@$VERSION does not show a trusted publisher$([ "$PRIVATE" = "false" ] && echo ' and a provenance attestation') after 2 minutes"
+          exit 1
