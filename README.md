@@ -42,7 +42,7 @@ jobs:
 ```
 
 Inputs: `package-dir`, `install-command`, `build-command`, `wait-for-asset`,
-`node-version` (24), `environment` (`npm`), `dry-run`.
+`tag-prefix` (`v`), `node-version` (24), `environment` (`npm`), `dry-run`.
 
 The workflow refuses to publish when:
 - the tag is not the version of `package.json`;

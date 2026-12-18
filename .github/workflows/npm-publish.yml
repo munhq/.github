@@ -24,6 +24,10 @@ on:
         description: Folder of the package.json to publish, relative to the repository root.
         type: string
         default: "."
+      tag-prefix:
+        description: Prefix of the version tags of this package. A repository that holds several packages, or that tags its own releases with v, gives each package its own, for example proxium-v.
+        type: string
+        default: v
       install-command:
         description: Run at the repository root before build-command, for example "npm ci". Empty skips it.
         type: string
@@ -88,6 +92,7 @@ jobs:
         id: pkg
         env:
           PACKAGE_DIR: ${{ inputs.package-dir }}
+          TAG_PREFIX: ${{ inputs.tag-prefix }}
           REF_TYPE: ${{ github.ref_type }}
         run: |
           node -e '
@@ -96,9 +101,11 @@ jobs:
             const fail = (m) => { console.error("::error::" + m); process.exit(1); };
             if (p.private) fail(`${p.name} is "private": true in ${process.env.PACKAGE_DIR}/package.json`);
             if (!p.name || !p.version) fail("package.json has no name or no version");
-            const tag = process.env.GITHUB_REF_NAME.replace(/^v/, "");
-            if (process.env.REF_TYPE === "tag" && tag !== p.version)
-              fail(`tag ${process.env.GITHUB_REF_NAME} does not match ${p.name} ${p.version}`);
+            const ref = process.env.GITHUB_REF_NAME, prefix = process.env.TAG_PREFIX;
+            if (process.env.REF_TYPE === "tag") {
+              if (!ref.startsWith(prefix)) fail(`tag ${ref} does not start with ${prefix}, the tag prefix of ${p.name}`);
+              if (ref.slice(prefix.length) !== p.version) fail(`tag ${ref} does not match ${p.name} ${p.version}`);
+            }
             const raw = typeof p.repository === "string" ? p.repository : (p.repository && p.repository.url) || "";
             const norm = raw.replace(/^git\+/, "").replace(/^github:/, "https://github.com/")
               .replace(/^git@github\.com:/, "https://github.com/").replace(/\.git$/, "").replace(/\/$/, "").toLowerCase();
