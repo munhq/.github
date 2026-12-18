@@ -93,8 +93,15 @@ In the release workflow, after the job that uploads the assets:
     uses: munhq/.github/.github/workflows/attest-release.yml@<commit sha> # <date>
 ```
 
-Then `gh attestation verify <file> --repo munhq/<repo>` proves which repository,
-commit and run made a binary.
+Then this proves which repository, commit and run made a binary:
+
+```sh
+gh attestation verify <file> --repo munhq/<repo> \
+  --signer-workflow munhq/.github/.github/workflows/attest-release.yml
+```
+
+The shared workflow signs, so the certificate names it as the signer and the
+calling repository as the source; without `--signer-workflow` the check fails.
 
 ## Changing a shared workflow
 

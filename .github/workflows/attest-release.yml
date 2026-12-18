@@ -5,7 +5,8 @@
 # who can replace a binary can replace the checksum file next to it. An
 # attestation names the repository, the commit and the workflow run that made
 # the file, signed with the short-lived identity GitHub gives that run, so
-#   gh attestation verify <file> --repo munhq/<repo>
+#   gh attestation verify <file> --repo munhq/<repo> \
+#     --signer-workflow munhq/.github/.github/workflows/attest-release.yml
 # proves where a binary came from. A wrapper can run the same check before it
 # executes what it downloaded.
 #
@@ -51,11 +52,14 @@ jobs:
         with:
           subject-path: dist/*
 
+      # This file signs, not the caller, so the certificate names this
+      # workflow as the signer and the caller's repository as the source.
       - name: Each asset verifies
         env:
           GH_TOKEN: ${{ github.token }}
+          SIGNER: munhq/.github/.github/workflows/attest-release.yml
         run: |
           for f in dist/*; do
-            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" >/dev/null
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --signer-workflow "$SIGNER" >/dev/null
             echo "verified $(basename "$f")"
           done
